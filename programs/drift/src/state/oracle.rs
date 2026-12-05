@@ -5,7 +5,8 @@ use std::convert::TryFrom;
 use crate::error::{DriftResult, ErrorCode};
 use crate::math::casting::Cast;
 use crate::math::constants::{
-    PERCENTAGE_PRECISION, PRICE_PRECISION, PRICE_PRECISION_I64, PRICE_PRECISION_U64,
+    PERCENTAGE_PRECISION, PRICE_PRECISION, PRICE_PRECISION_I128, PRICE_PRECISION_I64,
+    PRICE_PRECISION_U64,
 };
 use crate::math::safe_math::SafeMath;
 use switchboard::{AggregatorAccountData, SwitchboardDecimal};
@@ -133,6 +134,9 @@ pub enum OracleSource {
     PythLazer1K,
     PythLazer1M,
     PythLazerStableCoin,
+    // power-perp fork: appended last so existing variants keep their tags (16). Reads a Pyth
+    // pull PriceUpdateV2 account like PythPull and reports price² (the SOL² power perp index).
+    PythPullSquared,
 }
 
 impl OracleSource {
@@ -194,6 +198,7 @@ impl TryFrom<u8> for OracleSource {
             13 => Ok(OracleSource::PythLazer1K),
             14 => Ok(OracleSource::PythLazer1M),
             15 => Ok(OracleSource::PythLazerStableCoin),
+            16 => Ok(OracleSource::PythPullSquared),
             _ => Err(ErrorCode::InvalidOracle),
         }
     }
@@ -218,6 +223,7 @@ impl From<OracleSource> for u8 {
             OracleSource::PythLazer1K => 13,
             OracleSource::PythLazer1M => 14,
             OracleSource::PythLazerStableCoin => 15,
+            OracleSource::PythPullSquared => 16,
         }
     }
 }
@@ -395,6 +401,7 @@ pub fn get_oracle_price(
         OracleSource::PythLazerStableCoin => {
             get_pyth_stable_coin_price(price_oracle, clock_slot, oracle_source)
         }
+        OracleSource::PythPullSquared => get_pyth_pull_squared_price(price_oracle, clock_slot),
     }
 }
 
@@ -495,6 +502,54 @@ pub fn get_pyth_price(
         has_sufficient_number_of_data_points,
         sequence_id,
     })
+}
+
+/// `OracleSource::PythPullSquared` (power-perp fork). Reads the account exactly as
+/// `OracleSource::PythPull` does, so the account format, delay (staleness), sequence id and
+/// data-point flag are identical. The price and confidence are then squared.
+pub fn get_pyth_pull_squared_price(
+    price_oracle: &AccountInfo,
+    clock_slot: u64,
+) -> DriftResult<OraclePriceData> {
+    let base = get_pyth_price(price_oracle, clock_slot, &OracleSource::PythPull)?;
+    square_oracle_price_data(base)
+}
+
+/// Turns an underlying price into the squared index, all in PRICE_PRECISION (1e6):
+///   price      = p² / PRICE_PRECISION
+///   confidence = 2·p·c / PRICE_PRECISION   (first-order error of p², i.e. 2x relative conf)
+/// Other fields are passed through. A non-positive underlying price is returned unchanged:
+/// squaring would turn an invalid negative price into a positive index, and oracle validity
+/// must still reject it as NonPositive.
+pub fn square_oracle_price_data(base: OraclePriceData) -> DriftResult<OraclePriceData> {
+    if base.price <= 0 {
+        return Ok(base);
+    }
+
+    let price = square_price(base.price)?;
+    let confidence = base
+        .price
+        .cast::<u128>()?
+        .safe_mul(2)?
+        .safe_mul(base.confidence.cast::<u128>()?)?
+        .safe_div(PRICE_PRECISION)?
+        .cast::<u64>()?;
+
+    Ok(OraclePriceData {
+        price,
+        confidence,
+        ..base
+    })
+}
+
+/// p² / PRICE_PRECISION for a price in PRICE_PRECISION. The i128 product can't overflow for
+/// any i64 input. The result only exceeds i64 (CastingFailure) for p above ~$3.04M.
+pub fn square_price(price: i64) -> DriftResult<i64> {
+    let price = price.cast::<i128>()?;
+    price
+        .safe_mul(price)?
+        .safe_div(PRICE_PRECISION_I128)?
+        .cast::<i64>()
 }
 
 pub fn get_pyth_stable_coin_price(

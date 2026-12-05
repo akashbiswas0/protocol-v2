@@ -54,9 +54,9 @@ use crate::state::insurance_fund_stake::InsuranceFundStake;
 use crate::state::insurance_fund_stake::ProtocolIfSharesTransferConfig;
 use crate::state::oracle::get_sb_on_demand_price;
 use crate::state::oracle::{
-    get_oracle_price, get_prelaunch_price, get_pyth_price, get_switchboard_price,
-    HistoricalIndexData, HistoricalOracleData, OraclePriceData, OracleSource, PrelaunchOracle,
-    PrelaunchOracleParams,
+    get_oracle_price, get_prelaunch_price, get_pyth_price, get_pyth_pull_squared_price,
+    get_switchboard_price, square_price, HistoricalIndexData, HistoricalOracleData,
+    OraclePriceData, OracleSource, PrelaunchOracle, PrelaunchOracleParams,
 };
 use crate::state::oracle_map::OracleMap;
 use crate::state::paused_operations::{InsuranceFundOperation, PerpOperation, SpotOperation};
@@ -927,6 +927,20 @@ pub fn handle_initialize_perp_market(
                 &OracleSource::PythLazerStableCoin,
             )?;
             (oracle_price, oracle_delay, QUOTE_PRECISION_I64)
+        }
+        // power-perp fork: squared Pyth pull price and squared EMA as the initial TWAP
+        OracleSource::PythPullSquared => {
+            let OraclePriceData {
+                price: oracle_price,
+                delay: oracle_delay,
+                ..
+            } = get_pyth_pull_squared_price(&ctx.accounts.oracle, clock_slot)?;
+            let last_oracle_price_twap = square_price(
+                perp_market
+                    .amm
+                    .get_pyth_twap(&ctx.accounts.oracle, &OracleSource::PythPull)?,
+            )?;
+            (oracle_price, oracle_delay, last_oracle_price_twap)
         }
     };
 
