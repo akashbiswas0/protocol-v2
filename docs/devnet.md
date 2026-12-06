@@ -53,7 +53,11 @@ Drift adds its dynamic spread and the taker fee on top. The local smoke test pai
 
 - **Fair premium.** For SOL² it is about σ²/365 of the index: ≈ 0.134% at 70% SOL vol, i.e. ≈ 0.0056%/h, the plan's baseline.
 - **Clamp.** The Speculative clamp is 10% of the oracle TWAP (max ≈ 0.42%/h), about 75× headroom. Tier A/B would clamp at 3%.
-- **Offset (deviation from pure power-perp math).** Drift also adds a fixed offset, oracle TWAP / 5000 per day (≈ 7.3% APR), always paid by longs.
+- **Offset (deviation from pure power-perp math).** Drift also adds a fixed offset, oracle TWAP / 5000 per day (≈ 7.3% APR), always paid by longs. It can't be turned off per market:
+  - `FUNDING_RATE_OFFSET_DENOMINATOR` is a compile-time constant, added unconditionally in `controller/funding.rs`.
+  - The one per-market switch, `update_perp_market_config`, accepts only the `DisableFormulaicKUpdate` bit and rejects any other.
+  - `funding_period` doesn't help: it scales the premium and the offset together, so the offset stays 7.3% a year.
+  - Zeroing it for SOL² alone would take a new `MarketConfigFlag` bit, checked in `controller/funding.rs`, `math/amm_spread.rs` and `state/perp_market.rs`, and mirrored in the SDK's `math/funding.ts`.
 
 ## Oracle freshness
 
@@ -87,3 +91,17 @@ cd scripts && CLUSTER=devnet yarn setup && CLUSTER=devnet yarn smoke:trade
 CLUSTER=devnet yarn crank          # keep running
 CLUSTER=devnet yarn liquidator     # keep running
 ```
+
+## UI (Phase 5)
+
+`app/` is the Next.js front end. See `app/README.md` for details and `docs/img/ui-localnet.png` for a screenshot.
+
+```sh
+cd app && yarn install && cp .env.example .env.local     # set CLUSTER (and PYTH_API_KEY on devnet)
+yarn build && yarn start -p 3417                            # http://localhost:3417
+UI_URL=http://127.0.0.1:3417 node e2e/ui-smoke.mjs          # two-wallet browser test (localnet)
+```
+
+- **Faucet:** `scripts/devnet-setup.ts` funds a dedicated `keys/faucet.json` with 100M mock USDC and a little SOL. The UI's server route transfers from it, so the web server never holds the admin key (upgrade authority, Drift admin, mint authority). A public mint authority isn't possible for an SPL mint: anyone could mint, and a faucet program would be new on-chain code.
+- **Price freshness:** with `PYTH_API_KEY` set, the UI posts a fresh Hermes price, paid by the faucet key, before each trade and close.
+- **On devnet:** set `DEV_WALLET=1` to also offer the in-browser test wallet there, for example for the Phase 6 two-wallet run.
